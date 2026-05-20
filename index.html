@@ -1,0 +1,894 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>LABYRINTH</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" rel="stylesheet">
+  <style>
+    *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+    body {
+      background: #050508;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      font-family: 'Press Start 2P', monospace;
+      user-select: none;
+      overflow: hidden;
+    }
+    h1 {
+      color: #ff00ff;
+      text-shadow: 0 0 10px #ff00ff, 0 0 28px #ff00ff55;
+      letter-spacing: 6px;
+      font-size: 1rem;
+      margin-bottom: 12px;
+    }
+    #c {
+      display: block;
+      border: 2px solid #00cc33;
+      box-shadow: 0 0 14px #00cc33aa, 0 0 36px #00cc3333;
+    }
+    p {
+      margin-top: 10px;
+      color: #334;
+      font-size: 0.45rem;
+      letter-spacing: 2px;
+      text-transform: uppercase;
+    }
+  </style>
+</head>
+<body>
+<h1>LABYRINTH</h1>
+<canvas id="c"></canvas>
+<p>ARROWS: MOVE &nbsp;|&nbsp; P: PAUSE &nbsp;|&nbsp; R: RESTART LVL &nbsp;|&nbsp; Q: RESTART GAME &nbsp;|&nbsp; X: +10s</p>
+
+<script>
+"use strict";
+
+// ── Fixed canvas play area ─────────────────────────────────────────────────
+const MAZE_SIDE = 600;    // play area is always 600×600 px
+const HUD_H     = 32;     // HUD strip above the maze
+
+const canvas       = document.getElementById('c');
+canvas.width       = MAZE_SIDE;
+canvas.height      = MAZE_SIDE + HUD_H;
+const CW = canvas.width, CH = canvas.height;
+const ctx          = canvas.getContext('2d');
+
+const DN = 1, DE = 2, DS = 4, DW = 8;
+const OPPOSITE   = { [DN]: DS, [DS]: DN, [DE]: DW, [DW]: DE };
+const STEP_X     = { [DN]:  0, [DE]:  1, [DS]:  0, [DW]: -1 };
+const STEP_Y     = { [DN]: -1, [DE]:  0, [DS]:  1, [DW]:  0 };
+const KEY_TO_DIR = { ArrowUp: DN, ArrowDown: DS, ArrowRight: DE, ArrowLeft: DW };
+
+const TOTAL_LEVELS  = 4;
+const MOVE_MS       = 110;
+const BUMP_MS       = 420;
+const TRANSITION_MS = 2600;
+const COMPLETE_MS   = 2800;
+const MY            = HUD_H;   // maze y-offset inside canvas
+
+// ── Per-level configuration ────────────────────────────────────────────────
+// CS (cell size px) is computed dynamically: MAZE_SIDE / cols
+const LEVEL_CONFIGS = [
+  { cols:20, rows:20, timeSec:30,   entrX: 9, entrY: 0, exitX:10, exitY:19, freeride:false },
+  { cols:22, rows:22, timeSec:50,   entrX:10, entrY: 0, exitX:11, exitY:21, freeride:false },
+  { cols:25, rows:25, timeSec:65,   entrX:12, entrY: 0, exitX:12, exitY:24, freeride:false },
+  { cols:30, rows:30, timeSec:null, entrX:14, entrY: 0, exitX:15, exitY:29, freeride:true  },
+];
+
+// Dynamic layout vars – set fresh in initLevel() each time
+let COLS, ROWS, CS;
+
+// ── Level 1 maze: from maze.pdf (20×20) ────────────────────────────────────
+const MAZE_L1 = [
+  [ 6,10,12, 6,10,10,12, 6,10,11,10,14,12, 6,12, 2,10,12, 2,12],
+  [ 3, 8, 5, 5, 2,12, 5, 1, 6,10,10, 9, 3,13, 3,10,12, 3,10,13],
+  [ 6,12, 5, 3,10, 9, 5, 6, 9, 6,14,10,10,13, 6,10, 9, 4, 6, 9],
+  [ 1, 5, 3,14,10,10, 9, 5, 4, 5, 3, 8, 6, 9, 3,12, 6,13, 3,12],
+  [ 6,11,10, 9, 2,10,12, 5, 5, 3,10,12, 3,10,12, 7, 9, 3,12, 5],
+  [ 7,10,10,10,10,10, 9, 5, 3,10,12, 5, 6,12, 5, 3,12, 2,11,13],
+  [ 3,14,10,10,10,10,10, 9, 2,12, 5, 7, 9, 1, 3, 8, 5, 6,10, 9],
+  [ 4, 5, 6,10,10, 8, 6,10,14, 9, 5, 3,12, 6,10,12, 5, 5, 2,12],
+  [ 5, 5, 3,10,14,10,11, 8, 5, 2,13, 6,13, 5, 6, 9, 5, 3,14, 9],
+  [ 5, 3,10,10, 9, 6,10,12, 3,12, 3, 9, 5, 5, 3,10, 9, 2,11,12],
+  [ 7,10,12, 4, 6,13, 4, 5, 6, 9, 6,10, 9, 3,10,12, 6,10,12, 5],
+  [ 7,12, 3,11, 9, 7, 9, 3, 9, 6, 9, 6,10,10,12, 5, 3, 8, 5, 5],
+  [ 5, 3,10,14, 8, 3,12, 6, 8, 3, 8, 3,10,12, 3, 9, 6,10,13, 1],
+  [ 5, 6,12, 7,12, 6, 9, 3,14,10,12, 6,10, 9, 6,10, 9, 6,11,12],
+  [ 5, 1, 3,13, 1, 3,10,10, 9, 6,13, 5, 6,12, 5, 6,12, 1, 6, 9],
+  [ 1, 6,12, 1, 6,10,10,12, 6, 9, 1, 3,13, 1, 7, 9, 3,12, 3,12],
+  [ 6, 9, 3,12, 3,10,12, 5, 5, 6,10, 8, 3,14, 9, 6,14, 9, 2, 9],
+  [ 5, 2,12, 3,10,12, 5, 1, 7,11,12, 6,12, 1, 6, 9, 3,12, 6,12],
+  [ 5, 6, 9, 6,12, 3,13, 6,11,12, 1, 5, 3,10,15,10,12, 1, 5, 5],
+  [ 3,11,10, 9, 3, 8, 3, 9, 2, 9, 6, 9, 2,10, 9, 2,11,10, 9, 1],
+];
+
+// ── Level 2 maze: from level2.png (22×22) ─────────────────────────────────
+const MAZE_L2 = [
+  [ 2,10,12, 6,14,12, 6,12, 6,12, 7,12, 6,10,12, 2,10,10,10,10,12, 4],
+  [ 6,10,11, 9, 5, 5, 5, 3,13, 5, 5, 3, 9, 4, 3,14,10,14,10,12, 3,13],
+  [ 3,10,10, 8, 5, 3,11,12, 1, 5, 7,10,12, 3,10, 9, 4, 3,12, 3,10,13],
+  [ 6,10,10,10,13, 6,12, 3,12, 5, 5, 6,11,12, 6,10,11,12, 3,10,12, 5],
+  [ 5, 6,10,10, 9, 5, 5, 6, 9, 5, 1, 5, 2, 9, 5, 4, 6,11, 8, 6, 9, 1],
+  [ 1, 7,10,10,10, 9, 5, 3,12, 3,10, 9, 6,12, 3, 9, 3,10,10,13, 2,12],
+  [ 6, 9, 2,12, 6,12, 3,12, 3, 8, 6,14, 9, 3,12, 4, 6,10,12, 3,10,13],
+  [ 1, 6,10,11, 9, 3,12, 5, 6,10, 9, 3, 8, 6, 9, 5, 3, 8, 5, 6,10, 9],
+  [ 6,13, 6,10,14,10, 9, 5, 5, 2,10,14,10, 9, 6,11,14,12, 7,11,10, 8],
+  [ 5, 5, 3,12, 3,10,10,13, 5, 6,10, 9, 4, 6, 9, 6, 9, 5, 3,10,10,12],
+  [ 5, 3,12, 1, 6,10, 8, 5, 5, 3,10,12, 7, 9, 4, 3,12, 1, 6,10,10, 9],
+  [ 3, 8, 3,12, 5, 6,10, 9, 5, 2,12, 5, 3,10, 9, 2,11,12, 7,12, 6, 8],
+  [ 6,10,10, 9, 5, 5, 4, 6,11,12, 5, 3,10,10,10,10,12, 3, 9, 3,11,12],
+  [ 3,12, 6,14, 9, 3,13, 5, 2,11,13, 2,10,14,10,12, 5, 4, 6,10,12, 5],
+  [ 2,11, 9, 3,10,12, 5, 5, 6,10, 9, 6,14, 9, 2, 9, 3,13, 5, 4, 5, 5],
+  [ 6,10,10,14,10, 9, 3, 9, 7,10,10,13, 5, 4, 6,10,10,11, 9, 3,13, 5],
+  [ 3,12, 6, 9, 6,12, 6,10, 9, 2,12, 5, 3, 9, 3,12, 6,10,10,10, 9, 5],
+  [ 6,13, 3,10, 9, 5, 7,10,10,10, 9, 3,10,10,12, 5, 5, 2,12, 4, 6, 9],
+  [ 5, 1, 6,12, 6, 9, 1, 6,10,14,10,12, 2,10, 9, 5, 3,10, 9, 5, 3,12],
+  [ 3,10, 9, 5, 7,14,12, 3,12, 3, 8, 7,10,12, 6, 9, 2,10,14,15,10, 9],
+  [ 6,12, 2, 9, 1, 5, 5, 4, 7,10,12, 1, 6,13, 3,10,12, 6, 9, 5, 6,12],
+  [ 1, 3,10,10,10, 9, 3, 9, 3, 8, 3,12, 1, 3,10,10, 9, 3, 8, 3, 9, 1],
+];
+
+// ── Level 3 maze: from level3.png (25×25) ─────────────────────────────────
+const MAZE_L3 = [
+  [ 6,10,10,12, 2,10,12, 2,10,14, 8, 6,11,10,10,14,10,10,10,10,10,10,12, 6,12],
+  [ 5, 6,12, 3,10,12, 5, 6,12, 3,12, 5, 2,14,10, 9, 6,14,10,10,12, 4, 3, 9, 5],
+  [ 7, 9, 1, 6,10,13, 5, 5, 3,14, 9, 3,12, 3,10,10, 9, 5, 4, 6, 9, 5, 6,14,13],
+  [ 7, 8, 6, 9, 2, 9, 7,11, 8, 3, 8, 6, 9, 6,12, 6,12, 3, 9, 3,10, 9, 5, 1, 5],
+  [ 1, 6, 9, 6,12, 6, 9, 6,10,12, 6, 9, 6,13, 3, 9, 3,10,10,10,10,12, 3,12, 5],
+  [ 6, 9, 6,13, 3,15,12, 3, 8, 5, 5, 4, 5, 3,12, 6,10,10,14,12, 6,13, 6, 9, 5],
+  [ 5, 2,13, 3,12, 5, 5, 6,10,11, 9, 3, 9, 6, 9, 5, 4, 6,13, 5, 1, 3,13, 6, 9],
+  [ 3,10, 9, 4, 5, 5, 3, 9, 6,14,12, 6,12, 3,12, 5, 3, 9, 5, 3,12, 6, 9, 3,12],
+  [ 6,14,12, 5, 5, 5, 2,10, 9, 1, 3, 9, 7,12, 5, 5, 6,12, 3,12, 5, 5, 4, 6, 9],
+  [ 5, 1, 3,11, 9, 3,12, 6,10,10,10,14, 9, 5, 1, 3, 9, 3,12, 1, 3, 9, 5, 3,12],
+  [ 3,10,12, 6,10,12, 3, 9, 2,10,10,11, 8, 3,12, 6,10,12, 5, 6,10,12, 3,10, 9],
+  [ 4, 6, 9, 3,12, 5, 4, 6,12, 2,14,10,12, 6, 9, 1, 6,13, 3,13, 6, 9, 6,10,12],
+  [ 3,13, 6,12, 1, 5, 7, 9, 3,10, 9, 6, 9, 7,10,14, 9, 1, 6, 9, 5, 6, 9, 2, 9],
+  [ 6,13, 5, 3,14, 9, 3,12, 2,12, 6, 9, 6,11,12, 3, 8, 6, 9, 6, 9, 3,10,10,12],
+  [ 5, 3, 9, 4, 5, 6, 8, 7,12, 7,11,12, 5, 2, 9, 2,14, 9, 4, 3,10,12, 6,10, 9],
+  [ 5, 6,10,11,13, 3,10,13, 5, 3, 8, 3, 9, 6,10,12, 3,10, 9, 6,14, 9, 3,12, 4],
+  [ 5, 3,10,12, 1, 6,10, 9, 5, 6,10,14, 8, 3,12, 3,10,10,12, 5, 5, 6,12, 7, 9],
+  [ 7,10,12, 5, 6, 9, 2,12, 3, 9, 6, 9, 6,10, 9, 6,10,14,11, 9, 5, 5, 7,11,12],
+  [ 5, 6,13, 1, 5, 6,10, 9, 6,10, 9, 6,11,12, 6,11, 8, 5, 6, 8, 5, 5, 3,12, 5],
+  [ 5, 1, 3,12, 5, 3,10,12, 3,12, 4, 5, 2, 9, 1, 6,12, 5, 5, 6, 9, 3,12, 5, 1],
+  [ 3,12, 4, 5, 3,10,12, 3,12, 3,13, 3,10,10,10, 9, 5, 7, 9, 3,10,12, 5, 3,12],
+  [ 2,11, 9, 3,10,12, 3,12, 5, 4, 5, 6,10,10,10,12, 5, 3,10,12, 4, 5, 3,12, 5],
+  [ 6,10,10,14,12, 5, 2,13, 3,13, 3, 9, 6,10,10, 9, 3,12, 6,11, 9, 3,10, 9, 5],
+  [ 3,12, 6, 9, 1, 3,12, 3,12, 3,12, 4, 3, 8, 6,10,10, 9, 3,10,12, 6,10, 8, 5],
+  [ 2, 9, 3,10,10,10, 9, 2,11,10,11, 9, 6,10, 9, 2,10,10,10,10, 9, 3,10,10, 9],
+];
+
+const ALL_MAZES = [MAZE_L1, MAZE_L2, MAZE_L3, null];
+
+// ── Game state ─────────────────────────────────────────────────────────────
+// 'start' | 'transition' | 'playing' | 'level_complete' | 'victory' | 'explosion'
+let gameState   = 'start';
+let level       = 1;
+let steps       = 0;
+let totalSteps  = 0;
+let timerMs     = 0;
+let pendingMs   = 0;
+let carryoverMs = 0;
+let levelBonus  = 0;
+let stateStart  = 0;
+let maze, player, exitPos;
+
+// Anim / bump
+let anim      = null;
+let bumpStart = -Infinity;
+let bumpAxisX = 0;
+let bumpAxisY = 0;
+let paused    = false;
+
+// Explosion particles
+let particles = [];
+let prevNow   = 0;
+
+// Countdown beep tracking & freeride banner
+let lastBeepSec   = -1;
+let freerideStart = 0;
+
+// ── Helpers ────────────────────────────────────────────────────────────────
+const easeOutCubic = t => 1 - (1 - t) ** 3;
+const rand = (a, b) => a + Math.random() * (b - a);
+
+// ── DFS maze generator (Level 4 freeride) ─────────────────────────────────
+function generateMaze(cols, rows, startX, startY) {
+  const m       = Array.from({ length: rows }, () => new Uint8Array(cols));
+  const visited = Array.from({ length: rows }, () => new Uint8Array(cols));
+  const dirs    = [DN, DE, DS, DW];
+  const stack   = [{ x: startX, y: startY }];
+  visited[startY][startX] = 1;
+  while (stack.length) {
+    const cur      = stack[stack.length - 1];
+    const shuffled = dirs.slice().sort(() => Math.random() - 0.5);
+    let moved = false;
+    for (const d of shuffled) {
+      const nx = cur.x + STEP_X[d];
+      const ny = cur.y + STEP_Y[d];
+      if (nx >= 0 && nx < cols && ny >= 0 && ny < rows && !visited[ny][nx]) {
+        m[cur.y][cur.x] |= d;
+        m[ny][nx]       |= OPPOSITE[d];
+        visited[ny][nx]  = 1;
+        stack.push({ x: nx, y: ny });
+        moved = true;
+        break;
+      }
+    }
+    if (!moved) stack.pop();
+  }
+  return m;
+}
+
+// ── Audio – fah.mp3 ────────────────────────────────────────────────────────
+const FAH_SRC = new Audio('res/fah.mp3');
+
+function ensureAudio() { /* no-op: HTMLAudioElement doesn't need unlock */ }
+
+function playFah() {
+  try {
+    const snd = FAH_SRC.cloneNode();
+    snd.volume = 0.9;
+    snd.play().catch(() => {});
+  } catch (e) {}
+}
+
+function playFahBig() {
+  try {
+    const snd = FAH_SRC.cloneNode();
+    snd.volume = 1.0;
+    snd.play().catch(() => {});
+  } catch (e) {}
+}
+
+// ── Level / game control ───────────────────────────────────────────────────
+function initLevel() {
+  const cfg = LEVEL_CONFIGS[level - 1];
+  COLS = cfg.cols;
+  ROWS = cfg.rows;
+  CS   = MAZE_SIDE / COLS;   // float cell-size – adapts to grid density
+
+  maze    = cfg.freeride
+            ? generateMaze(COLS, ROWS, cfg.entrX, cfg.entrY)
+            : ALL_MAZES[level - 1].map(r => new Uint8Array(r));
+  player  = { x: cfg.entrX, y: cfg.entrY,
+              rx: cfg.entrX * CS + CS / 2,
+              ry: MY + cfg.entrY * CS + CS / 2 };
+  exitPos = { x: cfg.exitX, y: cfg.exitY };
+  steps   = 0;
+  anim    = null;
+  bumpStart = -Infinity;
+}
+
+function beginTransition() {
+  initLevel();
+  const cfg  = LEVEL_CONFIGS[level - 1];
+  pendingMs  = cfg.freeride ? 0 : (cfg.timeSec * 1000 + carryoverMs);
+  gameState  = 'transition';
+  stateStart = performance.now();
+}
+
+function beginPlaying() {
+  timerMs     = pendingMs;
+  carryoverMs = 0;
+  lastBeepSec = -1;
+  paused      = false;
+  gameState   = 'playing';
+  const cfg = LEVEL_CONFIGS[level - 1];
+  if (cfg.freeride) {
+    freerideStart = performance.now();
+    playFahBig();
+  }
+}
+
+function restartLevel() {
+  paused = false;
+  initLevel();
+  const cfg = LEVEL_CONFIGS[level - 1];
+  timerMs     = cfg.freeride ? 0 : cfg.timeSec * 1000;
+  lastBeepSec = -1;
+  anim        = null;
+  bumpStart   = -Infinity;
+  prevNow     = performance.now();
+  gameState   = 'playing';
+  if (cfg.freeride) {
+    freerideStart = performance.now();
+    playFahBig();
+  }
+}
+
+function startGame() {
+  ensureAudio();
+  level       = 1;
+  totalSteps  = 0;
+  carryoverMs = 0;
+  particles   = [];
+  beginTransition();
+}
+
+function onReachExit() {
+  if (gameState !== 'playing') return; // guard vs. timer race
+  totalSteps += steps;
+  levelBonus  = timerMs;
+  carryoverMs = LEVEL_CONFIGS[level - 1].freeride ? 0 : timerMs;
+  stateStart  = performance.now();
+  gameState   = level >= TOTAL_LEVELS ? 'victory' : 'level_complete';
+}
+
+function triggerExplosion(now) {
+  const colors = ['#ff3300','#ff6600','#ffaa00','#ffee00','#ffffff','#ff0055'];
+  particles = Array.from({ length: 92 }, () => {
+    const angle = rand(0, Math.PI * 2);
+    const speed = rand(60, 420);
+    return {
+      x: rand(CW * 0.15, CW * 0.85),
+      y: rand(MY + ROWS * CS * 0.15, MY + ROWS * CS * 0.85),
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed - rand(0, 80),
+      life: 1,
+      decay: rand(0.35, 0.85),
+      color: colors[(Math.random() * colors.length) | 0],
+      r: rand(3, 12),
+    };
+  });
+  stateStart = now;
+  gameState  = 'explosion';
+}
+
+// ── rAF main loop ──────────────────────────────────────────────────────────
+function tick(now) {
+  requestAnimationFrame(tick);
+  const delta = Math.min(now - prevNow, 80);
+  prevNow = now;
+
+  if (gameState === 'start')          { drawStart(now);             return; }
+  if (gameState === 'transition')     { tickTransition(now);        return; }
+  if (gameState === 'level_complete') { tickLevelComplete(now);     return; }
+  if (gameState === 'victory')        { drawVictory(now);           return; }
+  if (gameState === 'explosion')      { tickExplosion(delta, now);  return; }
+
+  // ── playing ──────────────────────────────────────────────────────────────
+  const cfgFree = LEVEL_CONFIGS[level - 1];
+  if (paused) { renderPlaying(now); drawPause(now); return; }
+  if (!cfgFree.freeride) {
+    timerMs -= delta;
+    if (timerMs <= 0) { timerMs = 0; triggerExplosion(now); return; }
+    // "Fah" beep at 10, 5, 3, 2, 1 seconds remaining
+    const secNow = Math.ceil(timerMs / 1000);
+    if ([10, 5, 3, 2, 1].includes(secNow) && secNow !== lastBeepSec) {
+      lastBeepSec = secNow;
+      playFah();
+    }
+  }
+
+  if (anim) {
+    const t = Math.min((now - anim.startTime) / MOVE_MS, 1);
+    const e = easeOutCubic(t);
+    player.rx = anim.fromX + (anim.toX - anim.fromX) * e;
+    player.ry = anim.fromY + (anim.toY - anim.fromY) * e;
+    if (t >= 1) { player.rx = anim.toX; player.ry = anim.toY; anim = null; }
+  }
+
+  renderPlaying(now);
+}
+
+// ── Transition ─────────────────────────────────────────────────────────────
+function tickTransition(now) {
+  if (now - stateStart >= TRANSITION_MS) beginPlaying();
+  drawTransition(now);
+}
+
+function drawTransition(now) {
+  ctx.fillStyle = '#050508';
+  ctx.fillRect(0, 0, CW, CH);
+  drawMazeDim(0.18);
+
+  const t       = Math.min((now - stateStart) / TRANSITION_MS, 1);
+  const fadeIn  = Math.min(t / 0.18, 1);
+  const fadeOut = t > 0.78 ? Math.max(0, 1 - (t - 0.78) / 0.22) : 1;
+  ctx.globalAlpha = fadeIn * fadeOut;
+
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+
+  ctx.fillStyle = '#ff00ff'; ctx.shadowColor = '#ff00ff'; ctx.shadowBlur = 52;
+  ctx.font = '18px "Press Start 2P"';
+  ctx.fillText('LEVEL  ' + level, CW / 2, CH / 2 - 58);
+
+  // Level-dot indicators
+  const ds = 30, dx = CW / 2 - (TOTAL_LEVELS - 1) * ds / 2;
+  for (let i = 0; i < TOTAL_LEVELS; i++) {
+    const on = i + 1 <= level;
+    ctx.shadowColor = on ? '#ff00ff' : '#000';
+    ctx.shadowBlur  = on ? 18 : 0;
+    ctx.fillStyle   = on ? '#ff00ff' : '#2a2a2a';
+    ctx.beginPath();
+    ctx.arc(dx + i * ds, CH / 2 - 22, 8, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.fillStyle = '#ffd700'; ctx.shadowColor = '#ffd700'; ctx.shadowBlur = 22;
+  ctx.font = '9px "Press Start 2P"';
+  ctx.fillText(LEVEL_CONFIGS[level - 1].freeride ? 'FREERIDE  UNLOCKED!' : 'GET  READY!', CW / 2, CH / 2 + 14);
+
+  ctx.fillStyle = '#00ff41'; ctx.shadowColor = '#00ff41'; ctx.shadowBlur = 10;
+  ctx.font = '6px "Press Start 2P"';
+  if (LEVEL_CONFIGS[level - 1].freeride) {
+    ctx.fillText('NO TIME LIMIT  ·  GO EXPLORE!', CW / 2, CH / 2 + 40);
+  } else {
+    ctx.fillText('TIME: ' + (pendingMs / 1000).toFixed(1) + 's  (BASE ' + LEVEL_CONFIGS[level-1].timeSec + 's)', CW / 2, CH / 2 + 40);
+  }
+
+  ctx.globalAlpha = 1; ctx.shadowBlur = 0;
+}
+
+// ── Level complete ──────────────────────────────────────────────────────────
+function tickLevelComplete(now) {
+  if (now - stateStart >= COMPLETE_MS) {
+    level++;
+    beginTransition();
+  }
+  drawLevelComplete(now);
+}
+
+function drawLevelComplete(now) {
+  ctx.fillStyle = '#050508';
+  ctx.fillRect(0, 0, CW, CH);
+  drawMazeDim(0.1);
+
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+
+  ctx.fillStyle = '#00ff41'; ctx.shadowColor = '#00ff41'; ctx.shadowBlur = 46;
+  ctx.font = '14px "Press Start 2P"';
+  ctx.fillText('LEVEL ' + level, CW / 2, CH / 2 - 64);
+
+  ctx.font = '10px "Press Start 2P"';
+  ctx.fillText('COMPLETE!', CW / 2, CH / 2 - 38);
+
+  ctx.fillStyle = '#ffd700'; ctx.shadowColor = '#ffd700'; ctx.shadowBlur = 18;
+  ctx.font = '7px "Press Start 2P"';
+  ctx.fillText('BONUS  +' + (levelBonus / 1000).toFixed(1) + 's', CW / 2, CH / 2 + 4);
+
+  ctx.fillStyle = '#ff00ff'; ctx.shadowColor = '#ff00ff'; ctx.shadowBlur = 8;
+  ctx.font = '6px "Press Start 2P"';
+  ctx.fillText('STEPS: ' + steps, CW / 2, CH / 2 + 26);
+
+  // Auto-advance progress bar
+  const prog = Math.min((now - stateStart) / COMPLETE_MS, 1);
+  ctx.shadowBlur = 0;
+  ctx.fillStyle  = '#1a1a1a'; ctx.fillRect(CW / 2 - 72, CH / 2 + 50, 144, 6);
+  ctx.fillStyle  = '#00ff41'; ctx.fillRect(CW / 2 - 72, CH / 2 + 50, 144 * prog, 6);
+}
+
+// ── Explosion ───────────────────────────────────────────────────────────────
+function tickExplosion(deltaMs, now) {
+  const s = deltaMs / 1000;
+  for (const p of particles) {
+    p.x += p.vx * s;  p.y += p.vy * s;
+    p.vx *= 0.96;     p.vy = p.vy * 0.96 + 160 * s;
+    p.life = Math.max(0, p.life - p.decay * s);
+  }
+  particles = particles.filter(p => p.life > 0);
+  drawExplosion(now);
+}
+
+function drawExplosion(now) {
+  const elapsed = now - stateStart;
+
+  // Background
+  ctx.fillStyle = '#050508';
+  ctx.fillRect(0, 0, CW, CH);
+
+  // Expanding fireball
+  if (elapsed < 900) {
+    const fr = elapsed / 900;
+    const gr = ctx.createRadialGradient(CW / 2, CH / 2, 0, CW / 2, CH / 2, CW * fr);
+    gr.addColorStop(0,   `rgba(255,255,180,${0.95 * (1 - fr)})`);
+    gr.addColorStop(0.45, `rgba(255,100,0,${0.75 * (1 - fr)})`);
+    gr.addColorStop(1,   'rgba(0,0,0,0)');
+    ctx.fillStyle = gr;
+    ctx.fillRect(0, 0, CW, CH);
+  }
+
+  // Particles
+  for (const p of particles) {
+    ctx.save();
+    ctx.globalAlpha = p.life;
+    ctx.shadowColor = p.color; ctx.shadowBlur = 14;
+    ctx.fillStyle   = p.color;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, Math.max(1, p.r * p.life), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  if (elapsed < 520) return; // wait before showing text
+
+  const shakeAmt = Math.max(0, 9 * (1 - (elapsed - 520) / 700));
+  const sx       = (Math.random() - 0.5) * 2 * shakeAmt;
+  const sy       = (Math.random() - 0.5) * 2 * shakeAmt;
+
+  ctx.save();
+  ctx.translate(CW / 2 + sx, CH / 2 + sy);
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+
+  ctx.fillStyle   = '#ff2200'; ctx.shadowColor = '#ff7700'; ctx.shadowBlur = 70;
+  ctx.font        = '26px "Press Start 2P"';
+  ctx.fillText('BOOM', 0, -52);
+
+  ctx.fillStyle   = '#ffffff'; ctx.shadowColor = '#ff0000'; ctx.shadowBlur = 28;
+  ctx.font        = '11px "Press Start 2P"';
+  ctx.fillText("YOU'VE LOST", 0, -18);
+
+  ctx.restore();
+
+  if (elapsed > 1300 && Math.floor(now / 600) % 2 === 0) {
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillStyle   = '#ffd700'; ctx.shadowColor = '#ffd700'; ctx.shadowBlur = 16;
+    ctx.font        = '6px "Press Start 2P"';
+    ctx.fillText('Q - RESTART GAME', CW / 2, CH / 2 + 38);
+    ctx.shadowBlur  = 0;
+  }
+}
+
+// ── Victory ────────────────────────────────────────────────────────────────
+function drawVictory(now) {
+  ctx.fillStyle = '#050508';
+  ctx.fillRect(0, 0, CW, CH);
+  drawMazeDim(0.06);
+
+  ctx.fillStyle = 'rgba(0,0,0,0.78)';
+  ctx.fillRect(0, 0, CW, CH);
+
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+
+  const pulse = 0.65 + 0.35 * Math.sin(now / 370);
+  ctx.fillStyle   = '#ffd700'; ctx.shadowColor = '#ffd700';
+  ctx.shadowBlur  = 55 * pulse;
+  ctx.font        = '22px "Press Start 2P"';
+  ctx.fillText('YOU WIN!', CW / 2, CH / 2 - 64);
+
+  ctx.fillStyle   = '#ff00ff'; ctx.shadowColor = '#ff00ff'; ctx.shadowBlur = 22;
+  ctx.font        = '7px "Press Start 2P"';
+  ctx.fillText('ALL 4 LEVELS ESCAPED', CW / 2, CH / 2 - 22);
+
+  ctx.fillStyle   = '#00ff41'; ctx.shadowColor = '#00ff41'; ctx.shadowBlur = 12;
+  ctx.font        = '7px "Press Start 2P"';
+  ctx.fillText('TOTAL STEPS: ' + totalSteps, CW / 2, CH / 2 + 10);
+
+  if (Math.floor(now / 560) % 2 === 0) {
+    ctx.fillStyle   = '#ffd700'; ctx.shadowColor = '#ffd700'; ctx.shadowBlur = 14;
+    ctx.font        = '6px "Press Start 2P"';
+    ctx.fillText('Q - PLAY AGAIN', CW / 2, CH / 2 + 48);
+  }
+  ctx.shadowBlur = 0;
+}
+
+// ── Start screen ───────────────────────────────────────────────────────────
+function drawStart(now) {
+  ctx.fillStyle = '#050508';
+  ctx.fillRect(0, 0, CW, CH);
+
+  ctx.strokeStyle = 'rgba(0,255,65,0.06)';
+  ctx.lineWidth   = 1;
+  ctx.beginPath();
+  for (let x = 0; x <= CW; x += CS) { ctx.moveTo(x, 0); ctx.lineTo(x, CH); }
+  for (let y = 0; y <= CH; y += CS) { ctx.moveTo(0, y); ctx.lineTo(CW, y); }
+  ctx.stroke();
+
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+
+  ctx.fillStyle   = '#ff00ff'; ctx.shadowColor = '#ff00ff'; ctx.shadowBlur = 44;
+  ctx.font        = '22px "Press Start 2P"';
+  ctx.fillText('LABYRINTH', CW / 2, CH / 2 - 68);
+
+  ctx.fillStyle   = '#00ff41'; ctx.shadowColor = '#00ff41'; ctx.shadowBlur = 12;
+  ctx.font        = '6px "Press Start 2P"';
+  ctx.fillText('4 LEVELS  ·  30 / 50 / 65 / FREE', CW / 2, CH / 2 - 30);
+
+  if (Math.floor(now / 550) % 2 === 0) {
+    ctx.fillStyle   = '#ffd700'; ctx.shadowColor = '#ffd700'; ctx.shadowBlur = 18;
+    ctx.font        = '8px "Press Start 2P"';
+    ctx.fillText('PRESS SPACE TO START', CW / 2, CH / 2 + 18);
+  }
+
+  // Volume hint
+  ctx.globalAlpha = 0.4 + 0.6 * Math.abs(Math.sin(now / 1400));
+  ctx.fillStyle   = '#ff8800'; ctx.shadowColor = '#ff8800'; ctx.shadowBlur = 5;
+  ctx.font        = '5px "Press Start 2P"';
+  ctx.fillText('TURN UP YOUR VOLUME FOR FULL IMMERSION', CW / 2, CH / 2 + 44);
+  ctx.globalAlpha = 1; ctx.shadowBlur = 0;
+
+  ctx.save();
+  ctx.translate(CW / 2, CH / 2 + 68);
+  ctx.shadowColor = '#ff00ff'; ctx.shadowBlur = 24;
+  drawTShape('#ff00ff');
+  ctx.restore();
+  ctx.shadowBlur = 0;
+}
+
+// ── Playing render ──────────────────────────────────────────────────────────
+function renderPlaying(now) {
+  const bumpElapsed = now - bumpStart;
+  const bumpActive  = bumpElapsed < BUMP_MS;
+  const bumpT       = bumpActive ? 1 - bumpElapsed / BUMP_MS : 0;
+
+  ctx.save();
+  if (bumpActive) {
+    const shake = Math.sin(bumpElapsed / 22 * Math.PI * 2) * 5 * bumpT;
+    ctx.translate(bumpAxisX * shake, bumpAxisY * shake);
+  }
+
+  ctx.fillStyle = '#050508';
+  ctx.fillRect(-10, -10, CW + 20, CH + 20);
+
+  drawExitMarker(now);
+  drawMazeWalls();
+  drawPlayer(bumpActive, bumpT);
+  drawHUD(now);
+
+  ctx.restore();
+
+  if (bumpActive) {
+    ctx.fillStyle = `rgba(255,0,80,${bumpT * 0.28})`;
+    ctx.fillRect(0, 0, CW, CH);
+  }
+
+  // Red vignette when time is low (skip for freeride)
+  if (!LEVEL_CONFIGS[level - 1].freeride && timerMs < 10000) {
+    const intensity = (1 - timerMs / 10000) * (0.5 + 0.5 * Math.sin(now / (timerMs < 5000 ? 160 : 320)));
+    const vg = ctx.createRadialGradient(CW / 2, CH / 2, CW * 0.2, CW / 2, CH / 2, CW * 0.85);
+    vg.addColorStop(0, 'transparent');
+    vg.addColorStop(1, `rgba(200,0,0,${0.55 * intensity})`);
+    ctx.fillStyle = vg;
+    ctx.fillRect(0, 0, CW, CH);
+  }
+
+  // Freeride banner (shown for first 5 s of Level 4)
+  if (LEVEL_CONFIGS[level - 1].freeride) {
+    const elapsed = now - freerideStart;
+    if (elapsed < 5000) {
+      const fade = elapsed < 3500 ? 1 : Math.max(0, 1 - (elapsed - 3500) / 1500);
+      ctx.save();
+      ctx.globalAlpha = 0.82 * fade;
+      ctx.fillStyle   = 'rgba(0,0,0,0.78)';
+      ctx.fillRect(CW * 0.05, CH / 2 - 56, CW * 0.9, 112);
+      ctx.globalAlpha = fade;
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillStyle  = '#ffd700'; ctx.shadowColor = '#ffd700'; ctx.shadowBlur = 24;
+      ctx.font       = '11px "Press Start 2P"';
+      ctx.fillText('ENJOY FREERIDE!', CW / 2, CH / 2 - 26);
+      ctx.fillStyle  = '#00ff41'; ctx.shadowColor = '#00ff41'; ctx.shadowBlur = 10;
+      ctx.font       = '6px "Press Start 2P"';
+      ctx.fillText('NO STRESS · NO COUNTDOWN · JUST FAH', CW / 2, CH / 2 + 4);
+      ctx.fillStyle  = '#ff00ff'; ctx.shadowColor = '#ff00ff'; ctx.shadowBlur = 8;
+      ctx.font       = '5px "Press Start 2P"';
+      ctx.fillText('FIND THE EXIT AT YOUR OWN PACE', CW / 2, CH / 2 + 28);
+      ctx.restore();
+      ctx.shadowBlur = 0;
+    }
+  }
+}
+
+// ── Draw: T-shape player ───────────────────────────────────────────────────
+function drawTShape(color) {
+  ctx.fillStyle = color;
+  ctx.fillRect(-11, -9, 22, 6);   // bar
+  ctx.fillRect( -3, -3,  6, 13);  // stem
+}
+
+// ── Draw: exit marker ─────────────────────────────────────────────────────
+function drawExitMarker(now) {
+  const px = exitPos.x * CS, py = MY + exitPos.y * CS;
+  ctx.fillStyle = '#15100a';
+  ctx.fillRect(px + 1, py + 1, CS - 2, CS - 2);
+  const pulse = 0.6 + 0.4 * Math.sin(now / 480);
+  ctx.strokeStyle = '#ffd700'; ctx.lineWidth = 1.5;
+  ctx.shadowColor = '#ffd700'; ctx.shadowBlur = 8 + 10 * pulse;
+  ctx.strokeRect(px + 3, py + 3, CS - 6, CS - 6);
+  ctx.fillStyle   = '#ffd700'; ctx.shadowBlur = 8 + 8 * pulse;
+  ctx.font = `bold ${CS - 4}px serif`;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText('★', px + CS / 2, py + CS / 2 + 1);
+  ctx.shadowBlur = 0;
+}
+
+// ── Draw: maze walls (full brightness) ────────────────────────────────────
+function drawMazeWalls() {
+  ctx.strokeStyle = '#00ff41'; ctx.lineWidth = 1.5;
+  ctx.shadowColor = '#00ff41'; ctx.shadowBlur = 5;
+  ctx.beginPath();
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      const m = maze[r][c];
+      const px = c * CS, py = MY + r * CS;
+      if (!(m & DN)) { ctx.moveTo(px,      py);      ctx.lineTo(px + CS, py);      }
+      if (!(m & DE)) { ctx.moveTo(px + CS, py);      ctx.lineTo(px + CS, py + CS); }
+      if (!(m & DS)) { ctx.moveTo(px,      py + CS); ctx.lineTo(px + CS, py + CS); }
+      if (!(m & DW)) { ctx.moveTo(px,      py);      ctx.lineTo(px,      py + CS); }
+    }
+  }
+  ctx.stroke(); ctx.shadowBlur = 0;
+}
+
+// ── Draw: maze walls (dim, for overlay screens) ───────────────────────────
+function drawMazeDim(alpha) {
+  if (!maze) return;
+  ctx.save();
+  ctx.globalAlpha  = alpha;
+  ctx.strokeStyle  = '#00ff41'; ctx.lineWidth = 1.5; ctx.shadowBlur = 0;
+  ctx.beginPath();
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      const m = maze[r][c];
+      const px = c * CS, py = MY + r * CS;
+      if (!(m & DN)) { ctx.moveTo(px,      py);      ctx.lineTo(px + CS, py);      }
+      if (!(m & DE)) { ctx.moveTo(px + CS, py);      ctx.lineTo(px + CS, py + CS); }
+      if (!(m & DS)) { ctx.moveTo(px,      py + CS); ctx.lineTo(px + CS, py + CS); }
+      if (!(m & DW)) { ctx.moveTo(px,      py);      ctx.lineTo(px,      py + CS); }
+    }
+  }
+  ctx.stroke(); ctx.restore();
+}
+
+// ── Draw: player ──────────────────────────────────────────────────────────
+function drawPlayer(bumpActive, bumpT) {
+  ctx.save();
+  ctx.translate(player.rx, player.ry);
+  if (bumpActive) {
+    ctx.scale(1 + 0.35 * Math.abs(bumpAxisX), -(1 + 0.35 * Math.abs(bumpAxisY)));
+    ctx.shadowColor = '#ff3366'; ctx.shadowBlur = 28;
+    drawTShape('#ff3366');
+    ctx.shadowBlur = 0; ctx.fillStyle = 'rgba(255,255,255,0.85)';
+    ctx.fillRect(-4, -1, 2, 2); ctx.fillRect(2, -1, 2, 2);
+  } else {
+    ctx.shadowColor = '#ff00ff'; ctx.shadowBlur = 24;
+    drawTShape('#ff00ff');
+  }
+  ctx.restore(); ctx.shadowBlur = 0;
+}
+
+// ── Draw: HUD ─────────────────────────────────────────────────────────────
+function drawHUD(now) {
+  ctx.shadowBlur = 0;
+  ctx.fillStyle  = 'rgba(0,0,0,0.88)';
+  ctx.fillRect(0, 0, CW, HUD_H);
+
+  ctx.font = '7px "Press Start 2P"'; ctx.textBaseline = 'middle';
+
+  // Steps – left
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#ff00ff'; ctx.shadowColor = '#ff00ff'; ctx.shadowBlur = 6;
+  ctx.fillText('STEPS:' + steps, 6, HUD_H / 2);
+
+  // Level indicator – centre
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#00ff41'; ctx.shadowColor = '#00ff41'; ctx.shadowBlur = 6;
+  ctx.fillText('LVL ' + level + ' / ' + TOTAL_LEVELS, CW / 2, HUD_H / 2);
+
+  // Timer – right (or FREERIDE label)
+  const isFreeride = LEVEL_CONFIGS[level - 1].freeride;
+  if (isFreeride) {
+    const fpulse = 0.6 + 0.4 * Math.sin(now / 700);
+    ctx.textAlign   = 'right';
+    ctx.fillStyle   = '#ffd700'; ctx.shadowColor = '#ffd700'; ctx.shadowBlur = 8 * fpulse;
+    ctx.globalAlpha = 0.6 + 0.4 * fpulse;
+    ctx.fillText('FREE', CW - 6, HUD_H / 2);
+    ctx.globalAlpha = 1; ctx.shadowBlur = 0;
+  } else {
+    const secs  = timerMs / 1000;
+    const alert = secs <= 5;
+    const tCol  = secs > 20 ? '#00e5ff' : secs > 10 ? '#ffd700' : secs > 5 ? '#ff8800' : '#ff2200';
+    const pulse = secs <= 10 ? 0.5 + 0.5 * Math.sin(now / (secs <= 5 ? 140 : 280)) : 1;
+    ctx.textAlign   = 'right';
+    ctx.fillStyle   = tCol; ctx.shadowColor = tCol; ctx.shadowBlur = 8 * pulse;
+    ctx.globalAlpha = 0.6 + 0.4 * pulse;
+    ctx.fillText(secs.toFixed(1) + 's', CW - 6, HUD_H / 2);
+    ctx.globalAlpha = 1; ctx.shadowBlur = 0;
+
+    // ── Big alert countdown – shown when ≤ 5 s remain ─────────────────────
+    if (alert) {
+      const whole = Math.ceil(secs);           // 5 → 1
+      const frac  = (secs % 1);               // fraction of this second (1→0)
+      const scale = 1 + 0.55 * frac;
+      const alpha = 0.25 + 0.75 * frac;
+      const cx    = CW / 2;
+      const cy    = MY + MAZE_SIDE / 2;
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.textAlign    = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font         = `${Math.round(120 * scale)}px "Press Start 2P"`;
+      ctx.fillStyle    = '#ff2200';
+      ctx.shadowColor  = '#ff5500';
+      ctx.shadowBlur   = 60 * pulse;
+      ctx.fillText(whole, cx, cy);
+      ctx.restore();
+      ctx.shadowBlur = 0;
+    }
+  }
+}
+
+// ── Draw: pause overlay ────────────────────────────────────────────────────
+function drawPause(now) {
+  ctx.fillStyle = 'rgba(0,0,0,0.62)';
+  ctx.fillRect(0, 0, CW, CH);
+  const pulse = 0.7 + 0.3 * Math.sin(now / 420);
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillStyle  = '#ffd700'; ctx.shadowColor = '#ffd700'; ctx.shadowBlur = 32 * pulse;
+  ctx.font       = '20px "Press Start 2P"';
+  ctx.fillText('PAUSED', CW / 2, CH / 2 - 18);
+  ctx.fillStyle  = '#00ff41'; ctx.shadowColor = '#00ff41'; ctx.shadowBlur = 8;
+  ctx.font       = '6px "Press Start 2P"';
+  ctx.fillText('P  TO RESUME  \u00b7  R  RESTART LVL  \u00b7  Q  QUIT', CW / 2, CH / 2 + 16);
+  ctx.shadowBlur = 0;
+}
+
+// ── Input ──────────────────────────────────────────────────────────────────
+document.addEventListener('keydown', e => {
+  // Q = restart game from anywhere
+  if (e.key === 'q' || e.key === 'Q') { startGame(); return; }
+
+  if (gameState === 'start') {
+    if (e.code === 'Space') { e.preventDefault(); startGame(); }
+    return;
+  }
+  if (gameState === 'explosion') {
+    if (e.key === 'Enter') startGame();
+    return;
+  }
+  if (gameState === 'victory') { return; }
+
+  // P = pause / unpause (playing only)
+  if ((e.key === 'p' || e.key === 'P') && gameState === 'playing') {
+    paused = !paused;
+    if (!paused) prevNow = performance.now();
+    return;
+  }
+
+  // R = restart current level
+  if (e.key === 'r' || e.key === 'R') {
+    if (gameState === 'playing' || gameState === 'transition' || gameState === 'level_complete') {
+      restartLevel();
+    }
+    return;
+  }
+
+  // X = +10 seconds bonus (playing, non-freeride)
+  if ((e.key === 'x' || e.key === 'X') && gameState === 'playing' && !paused && !LEVEL_CONFIGS[level - 1].freeride) {
+    timerMs += 10000;
+    return;
+  }
+  if (gameState !== 'playing' || paused || anim) return;
+
+  const d = KEY_TO_DIR[e.key];
+  if (!d) return;
+  e.preventDefault();
+
+  const nx = player.x + STEP_X[d];
+  const ny = player.y + STEP_Y[d];
+  if ((maze[player.y][player.x] & d) && nx >= 0 && nx < COLS && ny >= 0 && ny < ROWS) {
+    const fromX = player.rx, fromY = player.ry;
+    player.x = nx; player.y = ny; steps++;
+    anim = {
+      fromX, fromY,
+      toX: nx * CS + CS / 2,
+      toY: MY + ny * CS + CS / 2,
+      startTime: performance.now()
+    };
+    if (nx === exitPos.x && ny === exitPos.y) {
+      setTimeout(onReachExit, MOVE_MS + 60);
+    }
+  } else {
+    bumpStart = performance.now();
+    bumpAxisX = STEP_X[d]; bumpAxisY = STEP_Y[d];
+  }
+});
+
+// ── Boot ───────────────────────────────────────────────────────────────────
+requestAnimationFrame(tick);
+</script>
+</body>
+</html>
